@@ -50,7 +50,8 @@ class TiswaVerifyClientTest {
 
     @Test fun pollStates() {
         val answers = ArrayDeque(listOf("""{"status":"open"}""", """{"status":"approved","code_already_issued":true}""",
-            """{"status":"approved","code":"vc_ab"}""", """{"status":"declined"}""", """{"status":"expired"}"""))
+            """{"status":"approved","code":"vc_ab","state":"st 1&x"}""", """{"status":"declined"}""", """{"status":"expired"}""",
+            """{"status":"approved","code":"vc_cd","state":"someone else"}"""))
         val client = TiswaVerifyClient(config) { url, _, _ ->
             assertTrue(url.endsWith("/authorize/9b1c/result")); 200 to answers.removeFirst()
         }
@@ -60,6 +61,30 @@ class TiswaVerifyClientTest {
         assertEquals(TiswaVerifyPoll.Code("vc_ab"), client.poll(c))
         assertTrue((client.poll(c) as TiswaVerifyPoll.Failed).error is TiswaVerifyException.NotEligible)
         assertTrue((client.poll(c) as TiswaVerifyPoll.Failed).error is TiswaVerifyException.Expired)
+        // A code with another check's state is refused (audit 2026-11-26, H10).
+        assertTrue((client.poll(c) as TiswaVerifyPoll.Failed).error is TiswaVerifyException.StateMismatch)
+    }
+
+    @Test fun onlyTiswaLinksAreOpened() {
+        assertTrue(TiswaVerifyClient.isTiswaLink("https://tiswa.app/v/#r=9b1c"))
+        assertTrue(TiswaVerifyClient.isTiswaLink("https://verify.tiswa.app/r/9b1c"))
+        for (bad in listOf("http://tiswa.app/v/", "https://tiswa.app.evil.sa/v/", "intent://x#Intent;end", "https://evil@tiswa.app/", "javascript:alert(1)")) {
+            assertFalse(bad, TiswaVerifyClient.isTiswaLink(bad))
+        }
+        val client = TiswaVerifyClient(config) { _, _, _ -> 200 to """{"request_id":"9b1c","app_link":"https://evil.example/x"}""" }
+        try { client.start(); fail("should throw") } catch (_: TiswaVerifyException.UnsafeLink) {}
+    }
+
+    @Test fun startIsSentOnce() {
+        var headers = emptyMap<String, String>()
+        val client = TiswaVerifyClient(config) { _, h, _ -> headers = h; 200 to """{"request_id":"9b1c","app_link":"https://tiswa.app/v/#r=9b1c"}""" }
+        val check = client.start()
+        assertEquals(check.state, headers["Idempotency-Key"])
+    }
+
+    @Test fun aBrokenEscapeDoesNotCrash() {
+        val c = check()
+        assertTrue(TiswaVerifyReturn.parse("shopexample://tiswa/return?code=vc_1&state=%ZZ", c)!!.exceptionOrNull() is TiswaVerifyException.StateMismatch)
     }
 
     @Test fun returnUrlParsing() {

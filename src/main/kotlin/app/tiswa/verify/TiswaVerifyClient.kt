@@ -5,6 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -35,6 +36,8 @@ data class TiswaVerifyConfig(
     val apiBase: String = "https://api.tiswa.app/v1",
     val sheetBase: String = "https://verify.tiswa.app",
     val pollIntervalMs: Long = 2_000,
+    /** A check lasts 10 minutes on the server; the SDK gives up a little after that, offline or not. */
+    val deadlineMs: Long = 11 * 60_000,
 )
 
 /** What your backend sends to `POST /v1/oauth/token` with the secret key. */
@@ -57,6 +60,8 @@ sealed class TiswaVerifyException(message: String) : Exception(message) {
     class StateMismatch : TiswaVerifyException("state_mismatch")
     /** Tiswa sent the shopper back but the return never reached [TiswaVerify.handle]. Start a new check. */
     class ReturnNotReceived : TiswaVerifyException("return_not_received")
+    /** The app link Tiswa answered with is not a Tiswa address; nothing was opened. */
+    class UnsafeLink : TiswaVerifyException("unsafe_link")
     class Api(val status: Int, val code: String, message: String) : TiswaVerifyException(message.ifEmpty { code })
     class InvalidResponse : TiswaVerifyException("invalid_response")
 }
@@ -102,31 +107,36 @@ class TiswaVerifyClient(
             .put("code_challenge", pkce.challenge).put("code_challenge_method", "S256")
             .put("state", state).put("browser_secret", secret)
         if (nonce != null) body.put("nonce", nonce)
-        val reply = post("authorize/start", body)
-        val id = reply.optString("request_id").ifEmpty { throw TiswaVerifyException.InvalidResponse() }
+        val reply = post("authorize/start", body, idempotencyKey = state)
+        val id = reply.optString("request_id").takeIf { REQUEST_ID.matches(it) } ?: throw TiswaVerifyException.InvalidResponse()
         val link = reply.optString("app_link").ifEmpty { throw TiswaVerifyException.InvalidResponse() }
+        // Only a Tiswa https address is ever opened (audit 2026-11-26, H10).
+        if (!isTiswaLink(link)) throw TiswaVerifyException.UnsafeLink()
         return TiswaVerifyCheck(id, link, pkce, state, secret, nonce, config.redirectUri)
     }
 
     /** `POST /authorize/{id}/result`. */
     fun poll(check: TiswaVerifyCheck): TiswaVerifyPoll {
-        val reply = post("authorize/${check.requestId}/result", JSONObject().put("browser_secret", check.browserSecret))
+        val reply = post("authorize/${URLEncoder.encode(check.requestId, "UTF-8")}/result", JSONObject().put("browser_secret", check.browserSecret))
         return when (reply.optString("status")) {
             "open" -> TiswaVerifyPoll.Waiting
-            "approved" -> reply.optString("code").takeIf { it.startsWith("vc_") }?.let { TiswaVerifyPoll.Code(it) }
-                ?: TiswaVerifyPoll.Returning
+            "approved" -> {
+                val code = reply.optString("code").takeIf { it.startsWith("vc_") }
+                // A code is this check's only when it carries this check's state, as on the return URL.
+                if (code != null && reply.optString("state") != check.state) TiswaVerifyPoll.Failed(TiswaVerifyException.StateMismatch())
+                else code?.let { TiswaVerifyPoll.Code(it) } ?: TiswaVerifyPoll.Returning
+            }
             "declined" -> TiswaVerifyPoll.Failed(TiswaVerifyException.NotEligible())
             "expired" -> TiswaVerifyPoll.Failed(TiswaVerifyException.Expired())
             else -> throw TiswaVerifyException.InvalidResponse()
         }
     }
 
-    private fun post(path: String, body: JSONObject): JSONObject {
-        val (status, text) = send(
-            "${config.apiBase.trimEnd('/')}/$path",
-            mapOf("Content-Type" to "application/json", "Tiswa-Publishable-Key" to config.publishableKey),
-            body.toString(),
-        )
+    private fun post(path: String, body: JSONObject, idempotencyKey: String? = null): JSONObject {
+        val headers = mutableMapOf("Content-Type" to "application/json", "Tiswa-Publishable-Key" to config.publishableKey)
+        // A start sent twice (a flaky network, a retry) opens one check, not two (audit 2026-11-26, H10).
+        if (idempotencyKey != null) headers["Idempotency-Key"] = idempotencyKey
+        val (status, text) = send("${config.apiBase.trimEnd('/')}/$path", headers, body.toString())
         val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
         if (status !in 200..299) {
             val error = json.optJSONObject("error")
@@ -136,6 +146,16 @@ class TiswaVerifyClient(
     }
 
     companion object {
+        internal val REQUEST_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+        /** `https://tiswa.app/…` or `https://<name>.tiswa.app/…` only. */
+        fun isTiswaLink(link: String): Boolean {
+            val uri = runCatching { URI(link) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            return uri.scheme.equals("https", ignoreCase = true) && uri.userInfo == null &&
+                (host == "tiswa.app" || host.endsWith(".tiswa.app"))
+        }
+
         internal fun httpPost(url: String, headers: Map<String, String>, body: String): Pair<Int, String> {
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
@@ -184,7 +204,14 @@ object TiswaVerifyReturn {
             val i = pair.indexOf('=')
             val key = if (i < 0) pair else pair.substring(0, i)
             val value = if (i < 0) "" else pair.substring(i + 1)
-            URLDecoder.decode(key, "UTF-8") to URLDecoder.decode(value, "UTF-8")
+            // A malformed escape (%ZZ) reads as no value instead of crashing the app (audit 2026-11-26, H10).
+            decode(key) to decode(value)
         }
+    }
+
+    private fun decode(text: String): String = try {
+        URLDecoder.decode(text, "UTF-8")
+    } catch (_: IllegalArgumentException) {
+        ""
     }
 }

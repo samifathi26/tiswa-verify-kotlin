@@ -1,4 +1,5 @@
 jdk:
   - openjdk17
 install:
-  - ./gradlew publishToMavenLocal -x test
+  # Tests run before every publish (audit 2026-11-26, low 7).
+  - ./gradlew testReleaseUnitTest publishToMavenLocal

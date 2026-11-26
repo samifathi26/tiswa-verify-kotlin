@@ -36,9 +36,19 @@ class TiswaVerify(config: TiswaVerifyConfig) {
         synchronized(runs) { runs += run }
         val poller = launch(Dispatchers.IO) {
             var returningSince = 0L
+            var failuresInARow = 0
+            val startedAt = System.currentTimeMillis()
             while (isActive) {
                 delay(client.config.pollIntervalMs)
-                when (val poll = runCatching { client.poll(check) }.getOrNull()) {
+                // Offline, or the Custom Tab closed with no answer: stop after the check's own lifetime, or after
+                // 30 failed polls in a row, instead of waiting forever (audit 2026-11-26, H10).
+                if (System.currentTimeMillis() - startedAt > client.config.deadlineMs) {
+                    run.finish(Result.failure(TiswaVerifyException.Expired())); break
+                }
+                val poll = runCatching { client.poll(check) }.getOrNull()
+                failuresInARow = if (poll == null) failuresInARow + 1 else 0
+                if (failuresInARow >= 30) { run.finish(Result.failure(TiswaVerifyException.Expired())); break }
+                when (poll) {
                     is TiswaVerifyPoll.Code -> run.finish(Result.success(check.result(poll.code)))
                     is TiswaVerifyPoll.Failed -> run.finish(Result.failure(poll.error))
                     TiswaVerifyPoll.Returning -> {
