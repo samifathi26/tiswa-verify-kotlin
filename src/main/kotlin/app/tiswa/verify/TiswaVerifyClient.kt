@@ -9,6 +9,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.UUID
 
 /** RFC 7636 proof key. The verifier stays in the app until your backend exchanges the code. */
 data class TiswaPkce(val verifier: String) {
@@ -102,12 +103,13 @@ class TiswaVerifyClient(
         val pkce = TiswaPkce.generate()
         val state = TiswaPkce.randomToken(16)
         val secret = TiswaPkce.randomToken(32)
+        val idempotencyKey = UUID.randomUUID().toString()
         val body = JSONObject()
             .put("program", config.program).put("surface", "app_link").put("redirect_uri", config.redirectUri)
             .put("code_challenge", pkce.challenge).put("code_challenge_method", "S256")
             .put("state", state).put("browser_secret", secret)
         if (nonce != null) body.put("nonce", nonce)
-        val reply = post("authorize/start", body, idempotencyKey = state)
+        val reply = post("authorize/start", body, idempotencyKey = idempotencyKey)
         val id = reply.optString("request_id").takeIf { REQUEST_ID.matches(it) } ?: throw TiswaVerifyException.InvalidResponse()
         val link = reply.optString("app_link").ifEmpty { throw TiswaVerifyException.InvalidResponse() }
         // Only a Tiswa https address is ever opened (audit 2026-11-26, H10).
@@ -159,6 +161,7 @@ class TiswaVerifyClient(
         internal fun httpPost(url: String, headers: Map<String, String>, body: String): Pair<Int, String> {
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
+                connection.instanceFollowRedirects = false
                 connection.requestMethod = "POST"
                 connection.connectTimeout = 10_000
                 connection.readTimeout = 10_000
@@ -192,14 +195,26 @@ object TiswaVerifyReturn {
 
     /** Same scheme, host, port and path as the registered redirect; its own query is allowed. */
     fun matches(url: String, redirect: String): Boolean {
-        val a = runCatching { URI(url) }.getOrNull() ?: return false
-        val b = runCatching { URI(redirect) }.getOrNull() ?: return false
+        val a = runCatching { URI(stripQueryAndFragment(url)) }.getOrNull() ?: return false
+        val b = runCatching { URI(stripQueryAndFragment(redirect)) }.getOrNull() ?: return false
         return a.scheme.equals(b.scheme, ignoreCase = true) && (a.host ?: "").equals(b.host ?: "", ignoreCase = true) &&
             a.port == b.port && (a.rawPath ?: "") == (b.rawPath ?: "")
     }
 
+    private fun stripQueryAndFragment(url: String): String {
+        val q = url.indexOf('?')
+        val h = url.indexOf('#')
+        val cut = listOf(q, h).filter { it >= 0 }.minOrNull()
+        return if (cut == null) url else url.substring(0, cut)
+    }
+
     private fun query(url: String): Map<String, String> {
-        val raw = runCatching { URI(url).rawQuery }.getOrNull() ?: return emptyMap()
+        val q = url.indexOf('?')
+        if (q < 0) return emptyMap()
+        val after = url.substring(q + 1)
+        val h = after.indexOf('#')
+        val raw = if (h < 0) after else after.substring(0, h)
+        if (raw.isEmpty()) return emptyMap()
         return raw.split('&').filter { it.isNotEmpty() }.associate { pair ->
             val i = pair.indexOf('=')
             val key = if (i < 0) pair else pair.substring(0, i)

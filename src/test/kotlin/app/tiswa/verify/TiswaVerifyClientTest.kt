@@ -75,11 +75,41 @@ class TiswaVerifyClientTest {
         try { client.start(); fail("should throw") } catch (_: TiswaVerifyException.UnsafeLink) {}
     }
 
-    @Test fun startIsSentOnce() {
+    @Test fun startUsesValidUuidIdempotencyKey() {
         var headers = emptyMap<String, String>()
         val client = TiswaVerifyClient(config) { _, h, _ -> headers = h; 200 to """{"request_id":"9b1c","app_link":"https://tiswa.app/v/#r=9b1c"}""" }
         val check = client.start()
-        assertEquals(check.state, headers["Idempotency-Key"])
+        val key = headers["Idempotency-Key"] ?: ""
+        assertTrue("Idempotency-Key must be a UUID v4, got $key",
+            key.matches(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")))
+        assertFalse("Idempotency-Key must not reuse base64url state", key == check.state)
+    }
+
+    @Test fun httpPostDoesNotFollowRedirects() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        var targetHits = 0
+        server.createContext("/v1/authorize/start") { ex ->
+            ex.responseHeaders.add("Location", "http://127.0.0.1:${server.address.port}/redirected")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+        server.createContext("/redirected") { ex ->
+            targetHits++
+            ex.sendResponseHeaders(200, -1)
+            ex.close()
+        }
+        server.start()
+        try {
+            val (status, _) = TiswaVerifyClient.httpPost(
+                "http://127.0.0.1:${server.address.port}/v1/authorize/start",
+                mapOf("Tiswa-Publishable-Key" to "tsw_pk_test_x"),
+                "{}",
+            )
+            assertEquals(302, status)
+            assertEquals(0, targetHits)
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun aBrokenEscapeDoesNotCrash() {
