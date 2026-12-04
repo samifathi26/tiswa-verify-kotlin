@@ -135,4 +135,33 @@ class TiswaVerifyClientTest {
         assertFalse(TiswaVerify.handle(null as String?))
         assertFalse("no check is running", TiswaVerify.handle("shopexample://tiswa/return?code=vc_1&state=s"))
     }
+
+    @Test fun configEnforcesHttpsRejectsSecretKeyAndValidatesPkceVerifier() {
+        for (badKey in listOf("", "   ", "tsw_sk_test_123", "tsw_sk_live_abc")) {
+            try {
+                TiswaVerifyConfig(badKey, "prg_1", "shopexample://tiswa/return")
+                fail("Expected IllegalArgumentException for key: $badKey")
+            } catch (_: IllegalArgumentException) {}
+        }
+        for (badUrl in listOf("http://api.tiswa.app/v1", "ftp://api.tiswa.app/v1", "https://user@api.tiswa.app/v1")) {
+            try {
+                TiswaVerifyConfig("tsw_pk_test_x", "prg_1", "shopexample://tiswa/return", apiBase = badUrl)
+                fail("Expected IllegalArgumentException for apiBase: $badUrl")
+            } catch (_: IllegalArgumentException) {}
+            try {
+                TiswaVerifyConfig("tsw_pk_test_x", "prg_1", "shopexample://tiswa/return", sheetBase = badUrl)
+                fail("Expected IllegalArgumentException for sheetBase: $badUrl")
+            } catch (_: IllegalArgumentException) {}
+        }
+        val loopback = TiswaVerifyConfig("tsw_pk_test_x", "prg_1", "shopexample://tiswa/return", apiBase = "http://127.0.0.1:4800/v1", sheetBase = "http://localhost:4800")
+        assertEquals("http://localhost:4800/r/9b1c", check().sheetUrl(loopback.sheetBase))
+
+        for (badVerifier in listOf("short", "a".repeat(42), "a".repeat(129), "a".repeat(43) + "!", "a".repeat(43) + " ")) {
+            try {
+                TiswaPkce(badVerifier)
+                fail("Expected IllegalArgumentException for verifier: $badVerifier")
+            } catch (_: IllegalArgumentException) {}
+        }
+        assertEquals(128, TiswaPkce("aZ09._~-".repeat(16)).verifier.length)
+    }
 }

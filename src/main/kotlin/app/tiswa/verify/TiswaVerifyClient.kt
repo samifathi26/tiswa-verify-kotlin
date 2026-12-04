@@ -13,10 +13,17 @@ import java.util.UUID
 
 /** RFC 7636 proof key. The verifier stays in the app until your backend exchanges the code. */
 data class TiswaPkce(val verifier: String) {
+    init {
+        require(VERIFIER_REGEX.matches(verifier)) {
+            "PKCE verifier must match RFC 7636 (43..128 characters in [A-Za-z0-9._~-])"
+        }
+    }
+
     val challenge: String = base64Url(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
 
     companion object {
         private val random = SecureRandom()
+        internal val VERIFIER_REGEX = Regex("^[A-Za-z0-9._~-]{43,128}$")
 
         /** A fresh 43-character verifier from 32 random bytes. */
         fun generate(): TiswaPkce = TiswaPkce(randomToken(32))
@@ -39,7 +46,33 @@ data class TiswaVerifyConfig(
     val pollIntervalMs: Long = 2_000,
     /** A check lasts 10 minutes on the server; the SDK gives up a little after that, offline or not. */
     val deadlineMs: Long = 11 * 60_000,
-)
+) {
+    init {
+        val trimmedKey = publishableKey.trim()
+        require(trimmedKey.isNotEmpty() && !trimmedKey.startsWith("tsw_sk_")) {
+            "publishableKey must be a publishable key (tsw_pk_…), never a secret key (tsw_sk_…)"
+        }
+        require(isSecureOrLoopbackUrl(apiBase)) {
+            "apiBase must use https:// (or loopback http:// for local testing)"
+        }
+        require(isSecureOrLoopbackUrl(sheetBase)) {
+            "sheetBase must use https:// (or loopback http:// for local testing)"
+        }
+    }
+
+    companion object {
+        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1", "[::1]")
+
+        fun isSecureOrLoopbackUrl(raw: String): Boolean {
+            val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
+            if (uri.userInfo != null) return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host.isEmpty()) return false
+            return scheme == "https" || (scheme == "http" && host in LOOPBACK_HOSTS)
+        }
+    }
+}
 
 /** What your backend sends to `POST /v1/oauth/token` with the secret key. */
 data class TiswaVerifyResult(
@@ -79,7 +112,13 @@ data class TiswaVerifyCheck(
     val redirectUri: String,
 ) {
     /** The web sheet, for phones without Tiswa. */
-    fun sheetUrl(base: String): String = "${base.trimEnd('/')}/r/$requestId"
+    fun sheetUrl(base: String): String {
+        require(TiswaVerifyConfig.isSecureOrLoopbackUrl(base)) {
+            "sheetBase must use https:// (or loopback http:// for local testing)"
+        }
+        require(TiswaVerifyClient.REQUEST_ID.matches(requestId)) { "Invalid requestId" }
+        return "${base.trimEnd('/')}/r/${URLEncoder.encode(requestId, "UTF-8")}"
+    }
 
     internal fun result(code: String) = TiswaVerifyResult(code, pkce.verifier, redirectUri, state, requestId)
 }
@@ -119,7 +158,12 @@ class TiswaVerifyClient(
 
     /** `POST /authorize/{id}/result`. */
     fun poll(check: TiswaVerifyCheck): TiswaVerifyPoll {
-        val reply = post("authorize/${URLEncoder.encode(check.requestId, "UTF-8")}/result", JSONObject().put("browser_secret", check.browserSecret))
+        require(REQUEST_ID.matches(check.requestId)) { "Invalid requestId" }
+        val reply = post(
+            "authorize/${URLEncoder.encode(check.requestId, "UTF-8")}/result",
+            JSONObject().put("browser_secret", check.browserSecret),
+            idempotencyKey = UUID.randomUUID().toString(),
+        )
         return when (reply.optString("status")) {
             "open" -> TiswaVerifyPoll.Waiting
             "approved" -> {
@@ -138,7 +182,11 @@ class TiswaVerifyClient(
         val headers = mutableMapOf("Content-Type" to "application/json", "Tiswa-Publishable-Key" to config.publishableKey)
         // A start sent twice (a flaky network, a retry) opens one check, not two (audit 2026-11-26, H10).
         if (idempotencyKey != null) headers["Idempotency-Key"] = idempotencyKey
-        val (status, text) = send("${config.apiBase.trimEnd('/')}/$path", headers, body.toString())
+        val targetUrl = "${config.apiBase.trimEnd('/')}/$path"
+        require(TiswaVerifyConfig.isSecureOrLoopbackUrl(targetUrl)) {
+            "apiBase must use https:// (or loopback http:// for local testing)"
+        }
+        val (status, text) = send(targetUrl, headers, body.toString())
         val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
         if (status !in 200..299) {
             val error = json.optJSONObject("error")
@@ -159,6 +207,9 @@ class TiswaVerifyClient(
         }
 
         internal fun httpPost(url: String, headers: Map<String, String>, body: String): Pair<Int, String> {
+            require(TiswaVerifyConfig.isSecureOrLoopbackUrl(url)) {
+                "Tiswa API requests require https:// (or loopback http:// for local testing)"
+            }
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false
