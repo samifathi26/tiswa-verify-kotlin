@@ -83,10 +83,22 @@ data class TiswaVerifyResult(
     val requestId: String,
 )
 
+/** Verified university membership role returned by Verify with Tiswa. */
+enum class TiswaMemberRole(val wireValue: String) {
+    STUDENT("student"),
+    FACULTY("faculty"),
+    STAFF("staff"),
+    HIGH_SCHOOL("high_school");
+
+    companion object {
+        fun fromWire(raw: String?): TiswaMemberRole? = entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() }
+    }
+}
+
 sealed class TiswaVerifyException(message: String) : Exception(message) {
     /** The shopper closed the sheet or said not now. Carry on at full price. */
     class Cancelled : TiswaVerifyException("cancelled")
-    /** Not a verified student for this offer. */
+    /** Not eligible for this offer. */
     class NotEligible : TiswaVerifyException("not_eligible")
     /** The check's 10 minutes ran out. */
     class Expired : TiswaVerifyException("expired")
