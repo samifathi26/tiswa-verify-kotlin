@@ -1,8 +1,8 @@
 # Tiswa Verify for Android
 
-Verify with Tiswa from an Android app. The library starts the check with PKCE and opens the Tiswa app, or the web sheet in a Custom Tab when Tiswa isn't installed. The shopper comes back to your app with a one-time code.
+Verify with tiswa from an Android app. The library starts the check with PKCE and opens the tiswa app, or the web sheet in a Custom Tab when tiswa isn't installed. The shopper comes back to your app with a one-time code.
 
-Docs: https://developers.tiswa.app/developers/mobile
+Docs: https://developers.tiswa.app/mobile
 
 ## Install
 
@@ -29,7 +29,7 @@ val result = tiswa.verify(activity, nonce = cart.id)
 
 Call `TiswaVerify.handle(intent)` from `onCreate` and `onNewIntent` of the activity that handles your redirect.
 
-Register the redirect for an **Android** client in the Tiswa console. If `verify` throws, carry on at full price.
+Register the redirect for an **Android** client in the tiswa partner console. If `verify` throws, carry on at full price.
 
 ## Test
 
