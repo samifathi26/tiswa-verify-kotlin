@@ -12,7 +12,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 
-const val TISWA_VERIFY_KOTLIN_VERSION = "0.1.0"
+const val TISWA_VERIFY_KOTLIN_VERSION = "0.2.0"
 
 /** RFC 7636 proof key. The verifier stays in the app until your backend exchanges the code. */
 data class TiswaPkce(val verifier: String) {

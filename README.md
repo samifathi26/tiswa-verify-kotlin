@@ -9,7 +9,7 @@ Docs: https://developers.tiswa.app/mobile
 From JitPack. Add `maven("https://jitpack.io")` to your repositories, then:
 
 ```kotlin
-implementation("com.github.samifathi26:tiswa-verify-kotlin:0.1.0")
+implementation("com.github.samifathi26:tiswa-verify-kotlin:0.2.0")
 ```
 
 minSdk 26.
